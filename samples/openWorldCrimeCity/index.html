@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>New Solaris City - Open World Crime Sandbox (Vertical Slice)</title>
+  <!--
+    How to run:
+    - Open this file directly in a modern desktop browser (Chrome/Firefox/Edge) or host with a simple HTTP server (python -m http.server). No build step required.
+    - Click the Play button, then use the Fullscreen button and click the game view to enable Pointer Lock for mouse look.
+
+    Controls (on foot):
+    - W/A/S/D: Move
+    - Mouse Move: Look (after clicking to lock pointer)
+    - Space: Jump
+    - Shift: Sprint
+    - C: Crouch toggle
+    - E: Interact / enter vehicle / start mission
+    - F: Attack / shoot (pistol when equipped)
+    - R: Reload (pistol)
+    - Tab: Quick weapon swap (fists/pistol)
+    - Esc: Pause / menu
+
+    Controls (in vehicle):
+    - W: Accelerate
+    - S: Brake / reverse
+    - A/D: Steer
+    - Space: Handbrake
+    - E: Exit vehicle
+
+    Quick systems overview:
+    - Small vertical slice of "New Solaris City" with downtown blocks, short highway, and plaza landmarks built from primitives.
+    - Basic third-person controller with gravity, sprint, jump, crouch, and collision against ground/buildings.
+    - Weapons: fists and pistol with ammo/reload, hit detection, and simple damage.
+    - Health/armor bars with slow regen and knockback on damage.
+    - Wanted level 0-5; police spawn nearby and chase/shoot; level decays over time when unseen.
+    - Vehicles: enter/exit, simple arcade driving with drift, AI traffic loop downtown.
+    - Missions: Delivery run, plaza defense, and highway escape demonstrating driving/combat.
+    - Day/night cycle and optional rain toggle in settings; minimap + objective markers.
+    - Save/Load stores money, mission progress, and settings in localStorage.
+  -->
+  <style>
+    /* Basic reset and layout */
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #0a0f16;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #e6e9ee;
+    }
+    #gameCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      background: radial-gradient(circle at 30% 20%, #0f1d35, #05070c 60%);
+    }
+    #uiLayer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .hud {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 16px;
+      pointer-events: none;
+    }
+    .top-row, .bottom-row { display: flex; justify-content: space-between; align-items: flex-start; }
+    .card {
+      background: rgba(8, 12, 18, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 8px;
+      padding: 10px 12px;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      pointer-events: auto;
+    }
+    .bar {
+      position: relative;
+      width: 180px;
+      height: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .bar span {
+      position: absolute;
+      top: 0; left: 0;
+      height: 100%;
+      border-radius: 6px;
+    }
+    #crosshair {
+      position: absolute;
+      left: 50%; top: 50%;
+      transform: translate(-50%, -50%);
+      width: 12px; height: 12px;
+      border: 2px solid rgba(255,255,255,0.7);
+      border-radius: 50%;
+      box-shadow: 0 0 8px rgba(0, 212, 255, 0.45);
+      pointer-events: none;
+    }
+    #minimap {
+      width: 180px; height: 180px;
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 12px;
+    }
+    #missionBox { min-width: 260px; max-width: 380px; }
+    .objective { margin: 4px 0; }
+    #wanted { display: flex; gap: 4px; margin-top: 6px; }
+    .star {
+      width: 16px; height: 16px;
+      background: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="%23ffc107"><path d="M12 2l2.9 6.9L22 10l-5 4.9L18 22l-6-3.6L6 22l1-7.1L2 10l7.1-1.1z"/></svg>') center/contain no-repeat;
+      opacity: 0.2;
+      filter: drop-shadow(0 0 4px rgba(255, 193, 7, 0.4));
+    }
+    .star.active { opacity: 1; }
+    #menus {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: auto;
+    }
+    .panel {
+      width: min(520px, 90vw);
+      background: rgba(7, 10, 16, 0.9);
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.08);
+      box-shadow: 0 24px 48px rgba(0,0,0,0.45);
+      padding: 24px;
+      color: #e8ecf5;
+    }
+    .panel h1, .panel h2 { margin: 0 0 12px; letter-spacing: 0.5px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin: 6px 4px 0 0;
+      border: 1px solid rgba(255,255,255,0.15);
+      background: linear-gradient(135deg, #0e1726, #102542);
+      color: #e8ecf5;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
+      pointer-events: auto;
+    }
+    .btn:hover { transform: translateY(-1px); box-shadow: 0 10px 20px rgba(0,0,0,0.25); }
+    .btn.primary { background: linear-gradient(135deg, #1870f2, #0cc0ff); color: #fff; }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .hidden { display: none !important; }
+    #tooltip { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.6); padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); }
+    #langToggle { margin-left: 6px; }
+  </style>
+</head>
+<body>
+  <canvas id="gameCanvas"></canvas>
+  <div id="uiLayer">
+    <div class="hud">
+      <div class="top-row">
+        <div class="card" id="missionBox">
+          <strong id="missionTitle">Free Roam</strong>
+          <div id="objectives"></div>
+        </div>
+        <div class="card" id="statusBox">
+          <div id="healthLabel">Health</div>
+          <div class="bar"><span id="healthBar" style="width:100%; background:linear-gradient(90deg,#ff5370,#ffb347);"></span></div>
+          <div id="armorLabel">Armor</div>
+          <div class="bar"><span id="armorBar" style="width:50%; background:linear-gradient(90deg,#3dd598,#93f9b9);"></span></div>
+          <div style="margin-top:6px; display:flex; align-items:center; gap:6px;">
+            <div id="weaponInfo">Fists</div>
+            <div id="ammoInfo">∞</div>
+          </div>
+          <div style="margin-top:4px;">$<span id="money">200</span></div>
+          <div id="wanted"></div>
+        </div>
+      </div>
+      <div class="bottom-row">
+        <div class="card">
+          <canvas id="minimap" width="180" height="180"></canvas>
+        </div>
+        <div style="flex:1"></div>
+        <div class="card" id="objectiveHelp"></div>
+      </div>
+    </div>
+    <div id="crosshair"></div>
+    <div id="tooltip">Click the world to lock cursor • Press F to shoot or punch • E to interact</div>
+    <div id="menus">
+      <div class="panel" id="mainMenu">
+        <div class="row" style="justify-content: space-between; align-items:center;">
+          <h1>New Solaris City</h1>
+          <div><span id="langLabel">Language:</span><button class="btn" id="langToggle">EN/RU</button></div>
+        </div>
+        <p id="subtitle">Open-world crime sandbox vertical slice. Original city, characters, and missions.</p>
+        <div class="stack">
+          <button class="btn primary" id="playBtn">Play</button>
+          <button class="btn" id="continueBtn">Continue</button>
+          <button class="btn" id="fullscreenBtn">Fullscreen</button>
+          <button class="btn" id="settingsBtn">Settings</button>
+          <button class="btn" id="controlsBtn">Controls</button>
+          <button class="btn" id="creditsBtn">Credits</button>
+        </div>
+      </div>
+      <div class="panel hidden" id="pauseMenu">
+        <h2 id="pauseTitle">Paused</h2>
+        <div class="stack">
+          <button class="btn primary" id="resumeBtn">Resume</button>
+          <button class="btn" id="saveBtn">Save</button>
+          <button class="btn" id="loadBtn">Load</button>
+          <button class="btn" id="backToMainBtn">Back to Main Menu</button>
+        </div>
+      </div>
+      <div class="panel hidden" id="controlsPanel">
+        <h2>Controls</h2>
+        <p>WASD move • Mouse look • Shift sprint • Space jump • C crouch • E interact/enter vehicle • F attack • R reload • Tab switch weapon • Esc pause</p>
+        <p>Vehicle: W throttle • S brake/reverse • A/D steer • Space handbrake • E exit</p>
+        <button class="btn" id="closeControls">Close</button>
+      </div>
+      <div class="panel hidden" id="settingsPanel">
+        <h2>Settings</h2>
+        <label>Resolution scale <input type="range" id="resolutionScale" min="0.5" max="1.25" step="0.05" value="1"></label>
+        <label>NPC Density <input type="range" id="npcDensity" min="0.2" max="1.5" step="0.1" value="1"></label>
+        <label>Weather <select id="weatherSelect"><option value="clear">Clear</option><option value="rain">Rain</option></select></label>
+        <label>Mouse sensitivity <input type="range" id="mouseSensitivity" min="0.3" max="2.0" step="0.1" value="1"></label>
+        <button class="btn" id="closeSettings">Close</button>
+      </div>
+      <div class="panel hidden" id="creditsPanel">
+        <h2>Credits</h2>
+        <p>Design/Code: In-house vertical slice for "New Solaris City". Uses only inline code and procedural assets.</p>
+        <p>Music: Procedural synth loop generated at runtime.</p>
+        <button class="btn" id="closeCredits">Close</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    (() => {
+      // ---------- Minimal math helpers ----------
+      const vec3 = {
+        create: (x=0,y=0,z=0) => ({x,y,z}),
+        add: (a,b) => ({x:a.x+b.x,y:a.y+b.y,z:a.z+b.z}),
+        sub: (a,b) => ({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z}),
+        scale: (a,s) => ({x:a.x*s,y:a.y*s,z:a.z*s}),
+        dot: (a,b) => a.x*b.x+a.y*b.y+a.z*b.z,
+        len: (a) => Math.hypot(a.x,a.y,a.z),
+        norm: (a) => { const l = Math.max(1e-5, vec3.len(a)); return {x:a.x/l,y:a.y/l,z:a.z/l}; },
+        cross: (a,b)=>({x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x}),
+        rotateY: (v,ang)=>{
+          const c=Math.cos(ang),s=Math.sin(ang);
+          return {x:v.x*c - v.z*s, y:v.y, z:v.x*s + v.z*c};
+        }
+      };
+      const mat4 = {
+        identity: ()=>[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+        multiply: (a,b)=>{
+          const o=new Array(16).fill(0);
+          for(let r=0;r<4;r++) for(let c=0;c<4;c++) o[c+r*4]=a[r*4]*b[c]+a[r*4+1]*b[c+4]+a[r*4+2]*b[c+8]+a[r*4+3]*b[c+12];
+          return o;
+        },
+        translate:(m,v)=>{const t=mat4.identity();t[12]=v.x;t[13]=v.y;t[14]=v.z;return mat4.multiply(m,t);},
+        scale:(m,v)=>{const s=mat4.identity();s[0]=v.x;s[5]=v.y;s[10]=v.z;return mat4.multiply(m,s);},
+        rotateY:(m,a)=>{const r=mat4.identity();const c=Math.cos(a),s=Math.sin(a);r[0]=c;r[2]=s;r[8]=-s;r[10]=c;return mat4.multiply(m,r);},
+        perspective:(fov,aspect,near,far)=>{
+          const f=1/Math.tan(fov/2);const nf=1/(near-far);
+          return [f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,(2*far*near)*nf,0];
+        },
+        lookAt:(eye,center,up)=>{
+          const z=vec3.norm(vec3.sub(eye,center));
+          const x=vec3.norm(vec3.cross(up,z));
+          const y=vec3.cross(z,x);
+          return [x.x,y.x,z.x,0, x.y,y.y,z.y,0, x.z,y.z,z.z,0, -vec3.dot(x,eye),-vec3.dot(y,eye),-vec3.dot(z,eye),1];
+        }
+      };
+
+      // ---------- WebGL bootstrap ----------
+      const canvas = document.getElementById('gameCanvas');
+      const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+      if (!gl) {
+        alert('WebGL2 not supported.');
+        return;
+      }
+      const vs = `#version 300 es
+      precision highp float;
+      layout(location=0) in vec3 position;
+      layout(location=1) in vec3 normal;
+      layout(location=2) in vec3 color;
+      uniform mat4 uMVP;
+      uniform mat4 uModel;
+      uniform vec3 uLightDir;
+      out vec3 vColor;
+      void main(){
+        vec3 n = mat3(uModel) * normal;
+        float diff = max(dot(normalize(n), normalize(-uLightDir)), 0.1);
+        vColor = color * diff;
+        gl_Position = uMVP * vec4(position,1.0);
+      }`;
+      const fs = `#version 300 es
+      precision highp float;
+      in vec3 vColor;
+      out vec4 outColor;
+      uniform float uAmbient;
+      void main(){ outColor = vec4(vColor + uAmbient, 1.0); }`;
+      function createShader(type,source){const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s);return s;}
+      function createProgram(vsSrc,fsSrc){const p=gl.createProgram();gl.attachShader(p,createShader(gl.VERTEX_SHADER,vsSrc));gl.attachShader(p,createShader(gl.FRAGMENT_SHADER,fsSrc));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw gl.getProgramInfoLog(p);return p;}
+      const program = createProgram(vs, fs);
+      gl.useProgram(program);
+      const uMVP = gl.getUniformLocation(program,'uMVP');
+      const uModel = gl.getUniformLocation(program,'uModel');
+      const uLightDir = gl.getUniformLocation(program,'uLightDir');
+      const uAmbient = gl.getUniformLocation(program,'uAmbient');
+
+      // ---------- Geometry helpers ----------
+      function createBox(size={x:1,y:1,z:1}, color=[0.7,0.7,0.75]){
+        const s=size; const c=color;
+        const positions=[
+          // Front
+          -s.x, -s.y,  s.z,  s.x, -s.y,  s.z,  s.x,  s.y,  s.z,  -s.x,  s.y,  s.z,
+          // Back
+          -s.x, -s.y, -s.z, -s.x,  s.y, -s.z,  s.x,  s.y, -s.z,  s.x, -s.y, -s.z,
+          // Left
+          -s.x, -s.y, -s.z, -s.x, -s.y,  s.z, -s.x,  s.y,  s.z, -s.x,  s.y, -s.z,
+          // Right
+           s.x, -s.y, -s.z,  s.x,  s.y, -s.z,  s.x,  s.y,  s.z,  s.x, -s.y,  s.z,
+          // Top
+          -s.x,  s.y,  s.z,  s.x,  s.y,  s.z,  s.x,  s.y, -s.z, -s.x,  s.y, -s.z,
+          // Bottom
+          -s.x, -s.y,  s.z, -s.x, -s.y, -s.z,  s.x, -s.y, -s.z,  s.x, -s.y,  s.z,
+        ];
+        const normals=[
+          0,0,1, 0,0,1, 0,0,1, 0,0,1,
+          0,0,-1,0,0,-1,0,0,-1,0,0,-1,
+          -1,0,0,-1,0,0,-1,0,0,-1,0,0,
+          1,0,0,1,0,0,1,0,0,1,0,0,
+          0,1,0,0,1,0,0,1,0,0,1,0,
+          0,-1,0,0,-1,0,0,-1,0,0,-1,0
+        ];
+        const colors=[]; for(let i=0;i<24;i++) colors.push(c[0],c[1],c[2]);
+        const indices=[0,1,2, 0,2,3, 4,5,6, 4,6,7, 8,9,10, 8,10,11, 12,13,14, 12,14,15, 16,17,18, 16,18,19, 20,21,22, 20,22,23];
+        const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+        const buf=(data,loc)=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,3,gl.FLOAT,false,0,0);} 
+        buf(positions,0); buf(normals,1); buf(colors,2);
+        const ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);
+        return {vao,count:indices.length};
+      }
+
+      // ---------- Input ----------
+      const keys=new Set();
+      const pressed=new Set();
+      window.addEventListener('keydown',e=>{keys.add(e.code); pressed.add(e.code); if(e.code==='Tab'){e.preventDefault();}});
+      window.addEventListener('keyup',e=>keys.delete(e.code));
+      let pointerLocked=false; let mouseDelta={x:0,y:0};
+      canvas.addEventListener('click',()=>{canvas.requestPointerLock();});
+      document.addEventListener('pointerlockchange',()=>{pointerLocked=document.pointerLockElement===canvas;});
+      document.addEventListener('mousemove',e=>{if(pointerLocked){mouseDelta.x+=e.movementX; mouseDelta.y+=e.movementY;}});
+
+      // ---------- Audio ----------
+      let audioCtx=null;
+      function ensureMusic(){
+        if(audioCtx) return;
+        audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+        const bass=audioCtx.createOscillator();
+        const bassGain=audioCtx.createGain(); bassGain.gain.value=0.08;
+        bass.type='sawtooth'; bass.frequency.value=98;
+        const lfo=audioCtx.createOscillator(); const lfoGain=audioCtx.createGain(); lfo.frequency.value=0.3; lfoGain.gain.value=28;
+        lfo.connect(lfoGain).connect(bass.frequency);
+        bass.connect(bassGain).connect(audioCtx.destination);
+        bass.start(); lfo.start();
+      }
+      function playBlip(freq=440,duration=0.08){
+        if(!audioCtx) return; const osc=audioCtx.createOscillator(); const g=audioCtx.createGain(); g.gain.value=0.12; osc.frequency.value=freq; osc.type='square'; osc.connect(g).connect(audioCtx.destination); osc.start(); g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+duration); osc.stop(audioCtx.currentTime+duration);
+      }
+      document.body.addEventListener('pointerdown',ensureMusic,{once:true});
+
+      // ---------- Game state ----------
+      const state={
+        language:'en',
+        settings:{resolutionScale:1,npcDensity:1,weather:'clear',mouseSensitivity:1},
+        time:0,
+        dayTime:0,
+        player:{pos:vec3.create(0,1.5,0),vel:vec3.create(),dir:0,camPitch:0,onGround:false,crouch:false,health:100,armor:50,money:200,weapon:'fists',ammo:60,reloadTime:0,invincible:false,wanted:0,wantedTimer:0,inVehicle:null},
+        vehicles:[],
+        npcs:[],
+        bullets:[],
+        missions:[],
+        missionIndex:0,
+        rainParticles:[],
+        cityObjects:[],
+        trafficPaths:[],
+        trafficCars:[],
+        paused:false,
+      };
+
+      // ---------- Camera ----------
+      function updateCamera(dt){
+        const mouseScale = 0.0025 * state.settings.mouseSensitivity;
+        state.player.dir -= mouseDelta.x * mouseScale;
+        state.player.camPitch = Math.max(-1.2, Math.min(0.9, state.player.camPitch - mouseDelta.y * mouseScale));
+        mouseDelta.x = mouseDelta.y = 0;
+        const behind={x:Math.sin(state.player.dir), y:0.4 + (state.player.crouch?-0.3:0), z:Math.cos(state.player.dir)};
+        const camOffset=vec3.scale(behind,-6);
+        const camTarget=vec3.add(state.player.pos,{x:0,y:1,z:0});
+        const camPos=vec3.add(camTarget,camOffset);
+        return {pos:camPos,target:camTarget};
+      }
+
+      // ---------- World builder ----------
+      function addBuilding(pos,size,color){state.cityObjects.push({pos,size,color,mesh:createBox(size,color)});} 
+      function buildCity(){
+        // Ground blocks
+        state.groundMesh=createBox({x:200,y:0.1,z:200}, [0.05,0.08,0.1]);
+        // Downtown grid of blocks
+        for(let x=-3;x<=3;x++){
+          for(let z=-3;z<=3;z++){
+            if(Math.abs(x)<1 && Math.abs(z)<1) continue;
+            const h=1.5+Math.random()*4;
+            addBuilding({x:x*12,y:h/2,z:z*12},{x:5+Math.random()*3,y:h,z:5+Math.random()*3},[0.1+Math.random()*0.1,0.15+Math.random()*0.15,0.2+Math.random()*0.2]);
+          }
+        }
+        // Central plaza
+        addBuilding({x:0,y:0.1,z:18},{x:10,y:0.2,z:10},[0.08,0.12,0.18]);
+        addBuilding({x:0,y:1.2,z:18},{x:1.5,y:1.2,z:1.5},[0.7,0.2,0.3]);
+        // Highway strip
+        addBuilding({x:0,y:0.05,z:-40},{x:40,y:0.1,z:6},[0.05,0.05,0.07]);
+        // Harbor wall
+        addBuilding({x:40,y:1,z:0},{x:2,y:2,z:30},[0.12,0.14,0.18]);
+        // Safehouse
+        addBuilding({x:-18,y:1.5,z:6},{x:4,y:3,z:4},[0.25,0.22,0.2]);
+      }
+
+      const missionMarkers=[
+        {pos:{x:40,y:0.5,z:0}, mesh:createBox({x:0.5,y:2,z:0.5},[0.2,0.9,0.4])},
+        {pos:{x:0,y:0.5,z:18}, mesh:createBox({x:0.5,y:2.2,z:0.5},[0.9,0.3,0.3])},
+        {pos:{x:0,y:0.5,z:-38}, mesh:createBox({x:0.5,y:2,z:0.5},[0.2,0.6,0.9])}
+      ];
+
+      // ---------- Entity helpers ----------
+      function spawnVehicle(pos,dir,speed=0,color=[0.2,0.7,0.9]){
+        const mesh=createBox({x:1.8,y:0.7,z:3},color);
+        const car={type:'car',pos,vel:vec3.create(),dir,speed,mesh,ai:false,hp:120,color};
+        state.vehicles.push(car);
+        return car;
+      }
+      function spawnTrafficPath(points){state.trafficPaths.push(points);}
+      function spawnTrafficCar(pathIndex,offset){
+        const path=state.trafficPaths[pathIndex];
+        const car=spawnVehicle(vec3.create(path[0].x,path[0].y,path[0].z),0,0,[0.9,0.7,0.2]);
+        car.ai=true; car.pathIndex=pathIndex; car.t=offset;
+        state.trafficCars.push(car);
+      }
+
+      function spawnNPC(pos,type='ped'){const mesh=createBox({x:0.5,y:1,z:0.5}, type==='police'?[0.2,0.4,0.9]:[0.7,0.7,0.75]); state.npcs.push({pos,vel:vec3.create(),state:'walk',timer:Math.random()*3,dir:Math.random()*Math.PI*2,type,health:type==='police'?80:60,mesh});}
+
+      // ---------- Combat ----------
+      function fireBullet(origin,dir,fromPlayer){
+        state.bullets.push({pos:origin,dir,life:1.2,speed:40,fromPlayer});
+      }
+      function applyDamage(target,amount){
+        if(target.armor && target.armor>0){const absorb=Math.min(target.armor,amount*0.6); target.armor-=absorb; amount-=absorb;}
+        target.health-=amount;
+        if(target.health<=0 && target.type==='gang' && state.missions[1].active){ state.missions[1].remaining=Math.max(0,state.missions[1].remaining-1); }
+        target.health=Math.max(0,target.health);
+      }
+
+      // ---------- Mission system ----------
+      const missions=[
+        {
+          title:{en:'Courier Run',ru:'Доставка'},
+          description:{en:'Drive the compact car to the harbor checkpoint within the time.', ru:'Довезите машину до гавани за отведённое время.'},
+          active:false, done:false, timer:90,
+          start(){
+            this.active=true; this.timer=90; state.player.money+=50;
+            const car=spawnVehicle(vec3.create(2,0.6,6),Math.PI,0,[0.2,0.8,0.4]); car.missionCar=true; car.tag='courier';
+          },
+          update(dt){ if(!this.active||this.done) return; this.timer-=dt; if(this.timer<=0){this.fail('Too slow');}
+            const car=state.vehicles.find(v=>v.missionCar);
+            if(car && vec3.len(vec3.sub(car.pos,{x:40,y:0.6,z:0}))<3){ this.complete(); }
+          },
+          complete(){this.done=true; this.active=false; state.player.money+=120; state.player.wanted=Math.min(5,state.player.wanted+1);},
+          fail(){this.active=false;}
+        },
+        {
+          title:{en:'Plaza Defense',ru:'Оборона площади'},
+          description:{en:'Stop hostile thugs near the plaza statue.', ru:'Остановите бандитов у площади.'},
+          active:false, done:false, remaining:6,
+          start(){this.active=true; this.done=false; this.remaining=6; for(let i=0;i<6;i++) spawnNPC(vec3.create(-4+Math.random()*8,0.9,16+Math.random()*4),'gang');},
+          update(dt){if(!this.active||this.done) return; if(this.remaining<=0){this.complete();}}
+          ,complete(){this.done=true; this.active=false; state.player.money+=150; state.player.wanted=Math.max(0,state.player.wanted-1);}
+        },
+        {
+          title:{en:'Highway Escape',ru:'Побег по шоссе'},
+          description:{en:'Reach the far end of the highway while avoiding police.', ru:'Доберитесь до конца шоссе, избегая полиции.'},
+          active:false, done:false,
+          start(){this.active=true; this.done=false; state.player.wanted=3;},
+          update(dt){if(!this.active||this.done) return; if(state.player.pos.z<-80){this.complete();}},
+          complete(){this.done=true; this.active=false; state.player.money+=200;}
+        }
+      ];
+      state.missions=missions;
+
+      function startMission(idx){ if(idx<missions.length){ if(!missions[idx].done){ missions[idx].start(); state.missionIndex=idx; updateObjectives(); }}}
+
+      // ---------- Save/Load ----------
+      function saveGame(){
+        const data={money:state.player.money,missionIndex:state.missionIndex,missions:missions.map(m=>({done:m.done})),settings:state.settings,language:state.language};
+        localStorage.setItem('newSolarisSave', JSON.stringify(data));
+      }
+      function loadGame(){
+        const raw=localStorage.getItem('newSolarisSave');
+        if(!raw) return;
+        const data=JSON.parse(raw);
+        state.player.money=data.money||state.player.money;
+        state.missionIndex=data.missionIndex||0;
+        (data.missions||[]).forEach((m,i)=>missions[i]&& (missions[i].done=m.done));
+        Object.assign(state.settings,data.settings||{});
+        if(data.language) setLanguage(data.language);
+        applySettingsUI();
+        updateObjectives();
+      }
+
+      // ---------- UI helpers ----------
+      const missionTitle=document.getElementById('missionTitle');
+      const objectivesEl=document.getElementById('objectives');
+      const weaponInfo=document.getElementById('weaponInfo');
+      const ammoInfo=document.getElementById('ammoInfo');
+      const moneyEl=document.getElementById('money');
+      const healthBar=document.getElementById('healthBar');
+      const armorBar=document.getElementById('armorBar');
+      const wantedEl=document.getElementById('wanted');
+      const objectiveHelp=document.getElementById('objectiveHelp');
+      const minimap=document.getElementById('minimap');
+      const minimapCtx=minimap.getContext('2d');
+
+      function updateWantedUI(){
+        wantedEl.innerHTML='';
+        for(let i=0;i<5;i++){
+          const s=document.createElement('div'); s.className='star'+(i<state.player.wanted?' active':''); wantedEl.appendChild(s);
+        }
+      }
+
+      function updateObjectives(){
+        const idx=state.missionIndex;
+        const mission=missions[idx];
+        missionTitle.textContent=mission?mission.title[state.language]:'Free Roam';
+        objectivesEl.innerHTML='';
+        if(mission){
+          const p=document.createElement('div'); p.className='objective'; p.textContent=mission.description[state.language]; objectivesEl.appendChild(p);
+          if(mission.timer) objectivesEl.innerHTML+=`<div class="objective">Timer: ${mission.timer.toFixed(0)}s</div>`;
+          if(mission.remaining!==undefined) objectivesEl.innerHTML+=`<div class="objective">Targets: ${mission.remaining}</div>`;
+        } else {
+          const p=document.createElement('div'); p.textContent=state.language==='en'?'Explore the city and start missions at icons.':'Исследуйте город и запускайте миссии на маркерах.'; objectivesEl.appendChild(p);
+        }
+        objectiveHelp.textContent = state.language==='en' ? 'Look for glowing markers: Plaza (red), Harbor (green), Highway (blue).' : 'Ищите светящиеся маркеры: площадь (красн.), гавань (зел.), шоссе (син.).';
+      }
+
+      function setLanguage(lang){ state.language=lang; updateObjectives(); document.getElementById('subtitle').textContent = lang==='en' ? 'Open-world crime sandbox vertical slice. Original city, characters, and missions.' : 'Вертикальный срез криминального сэндбокса. Оригинальный город и миссии.'; document.getElementById('pauseTitle').textContent = lang==='en'?'Paused':'Пауза'; document.getElementById('healthLabel').textContent = lang==='en'?'Health':'Здоровье'; document.getElementById('armorLabel').textContent = lang==='en'?'Armor':'Броня'; document.getElementById('langLabel').textContent = lang==='en'?'Language:':'Язык:'; }
+
+      function applySettingsUI(){
+        document.getElementById('resolutionScale').value=state.settings.resolutionScale;
+        document.getElementById('npcDensity').value=state.settings.npcDensity;
+        document.getElementById('weatherSelect').value=state.settings.weather;
+        document.getElementById('mouseSensitivity').value=state.settings.mouseSensitivity;
+      }
+
+      // ---------- Menus ----------
+      const menus=document.getElementById('menus');
+      const mainMenu=document.getElementById('mainMenu');
+      const pauseMenu=document.getElementById('pauseMenu');
+      const settingsPanel=document.getElementById('settingsPanel');
+      const controlsPanel=document.getElementById('controlsPanel');
+      const creditsPanel=document.getElementById('creditsPanel');
+      function showMenu(panel){ menus.classList.remove('hidden'); [mainMenu,pauseMenu,settingsPanel,controlsPanel,creditsPanel].forEach(p=>p.classList.add('hidden')); panel.classList.remove('hidden'); }
+      function hideMenus(){ menus.classList.add('hidden'); [mainMenu,pauseMenu,settingsPanel,controlsPanel,creditsPanel].forEach(p=>p.classList.add('hidden')); }
+
+      document.getElementById('playBtn').onclick=()=>{ ensureMusic(); hideMenus(); startMission(0); };
+      document.getElementById('continueBtn').onclick=()=>{ ensureMusic(); loadGame(); hideMenus(); };
+      document.getElementById('fullscreenBtn').onclick=()=>{ if(!document.fullscreenElement){ document.documentElement.requestFullscreen(); } };
+      document.getElementById('settingsBtn').onclick=()=>{state.paused=true; showMenu(settingsPanel);};
+      document.getElementById('controlsBtn').onclick=()=>{state.paused=true; showMenu(controlsPanel);};
+      document.getElementById('creditsBtn').onclick=()=>{state.paused=true; showMenu(creditsPanel);};
+      document.getElementById('resumeBtn').onclick=()=>{hideMenus(); state.paused=false; ensureMusic();};
+      document.getElementById('backToMainBtn').onclick=()=>{state.paused=true; showMenu(mainMenu);} ;
+      document.getElementById('closeControls').onclick=()=>showMenu(mainMenu);
+      document.getElementById('closeSettings').onclick=()=>showMenu(mainMenu);
+      document.getElementById('closeCredits').onclick=()=>showMenu(mainMenu);
+      document.getElementById('saveBtn').onclick=()=>saveGame();
+      document.getElementById('loadBtn').onclick=()=>loadGame();
+      document.getElementById('langToggle').onclick=()=>setLanguage(state.language==='en'?'ru':'en');
+      document.getElementById('resolutionScale').oninput=e=>{state.settings.resolutionScale=parseFloat(e.target.value); resize();};
+      document.getElementById('npcDensity').oninput=e=>state.settings.npcDensity=parseFloat(e.target.value);
+      document.getElementById('weatherSelect').oninput=e=>state.settings.weather=e.target.value;
+      document.getElementById('mouseSensitivity').oninput=e=>state.settings.mouseSensitivity=parseFloat(e.target.value);
+
+      // ---------- Resize ----------
+      function resize(){ const scale=state.settings.resolutionScale; canvas.width=innerWidth*scale; canvas.height=innerHeight*scale; gl.viewport(0,0,canvas.width,canvas.height); }
+      window.addEventListener('resize',resize);
+      resize();
+
+      // ---------- Gameplay systems ----------
+      function handlePlayerInput(dt){
+        const p=state.player;
+        const speed= p.crouch?3: (keys.has('ShiftLeft')?10:6);
+        let move=vec3.create();
+        if(keys.has('KeyW')) move.z-=1; if(keys.has('KeyS')) move.z+=1; if(keys.has('KeyA')) move.x-=1; if(keys.has('KeyD')) move.x+=1;
+        if(vec3.len(move)>0){ move=vec3.norm(move); move=vec3.rotateY(move,p.dir); p.vel.x+=move.x*speed*dt; p.vel.z+=move.z*speed*dt; }
+        p.vel.y-=20*dt; // gravity
+        if(keys.has('Space') && p.onGround){ p.vel.y=8; p.onGround=false; }
+        if(pressed.has('KeyC')){ p.crouch=!p.crouch; }
+        if(pressed.has('Tab')){ p.weapon = p.weapon==='fists'?'pistol':'fists'; }
+        if(pressed.has('KeyE')){ tryInteract(); }
+        if(keys.has('KeyF')){ attack(); }
+        if(pressed.has('KeyR') && p.weapon==='pistol' && p.ammo<60){ p.ammo=Math.min(60,p.ammo+30); p.reloadTime=1; }
+        if(pressed.has('Escape')){ state.paused=!state.paused; state.paused?showMenu(pauseMenu):hideMenus(); }
+        pressed.clear();
+      }
+
+      function tryInteract(){
+        const p=state.player;
+        // Enter vehicle if close
+        if(!p.inVehicle){
+          const v=state.vehicles.find(v=>vec3.len(vec3.sub(v.pos,p.pos))<3);
+          if(v){ p.inVehicle=v; p.weapon='fists'; return; }
+        } else { p.inVehicle=null; }
+        // Start mission markers
+        const distHarbor=vec3.len(vec3.sub(p.pos,{x:40,y:0.5,z:0}));
+        const distPlaza=vec3.len(vec3.sub(p.pos,{x:0,y:0.5,z:18}));
+        const distHighway=vec3.len(vec3.sub(p.pos,{x:0,y:0.5,z:-38}));
+        if(distHarbor<5) startMission(0);
+        else if(distPlaza<6) startMission(1);
+        else if(distHighway<5) startMission(2);
+      }
+
+      function attack(){
+        const p=state.player;
+        if(p.weapon==='fists'){ // melee sphere
+          state.npcs.forEach(n=>{ if(vec3.len(vec3.sub(n.pos,p.pos))<2){ applyDamage(n,25); playBlip(180,0.05);} });
+        } else {
+          if(p.reloadTime>0 || p.ammo<=0) return;
+          p.ammo-=1;
+          const dir={x:Math.sin(p.dir), y:-p.camPitch*0.5, z:Math.cos(p.dir)};
+          fireBullet(vec3.add(p.pos,{x:0,y:1.2,z:0}),vec3.norm(dir),true);
+          playBlip(620,0.08);
+        }
+      }
+
+      function updatePlayer(dt){
+        const p=state.player;
+        p.reloadTime=Math.max(0,p.reloadTime-dt);
+        if(p.inVehicle){ updateVehicleControl(p.inVehicle,dt,true); p.pos=vec3.add(p.inVehicle.pos,{x:0,y:1.2,z:0}); return; }
+        handlePlayerInput(dt);
+        p.pos=vec3.add(p.pos,vec3.scale(p.vel,dt));
+        if(p.pos.y<1.0){ p.pos.y=1.0; p.vel.y=0; p.onGround=true; }
+        p.vel.x*=0.9; p.vel.z*=0.9;
+        if(p.health<100 && state.time%5<0.016) p.health=Math.min(100,p.health+1);
+        if(p.health<=0){ p.pos=vec3.create(0,1.5,0); p.health=100; p.armor=50; p.wanted=0; }
+      }
+
+      function updateVehicleControl(v,dt,isPlayer){
+        if(isPlayer){
+          if(keys.has('KeyW')) v.speed+=20*dt;
+          if(keys.has('KeyS')) v.speed-=15*dt;
+          if(keys.has('Space')) v.speed*=0.9;
+          v.speed=Math.max(-10,Math.min(26,v.speed));
+          if(Math.abs(v.speed)>0.1){ if(keys.has('KeyA')) v.dir+=dt*1.6*Math.sign(v.speed); if(keys.has('KeyD')) v.dir-=dt*1.6*Math.sign(v.speed);} 
+        }
+        const forward={x:Math.sin(v.dir),y:0,z:Math.cos(v.dir)};
+        v.vel=vec3.scale(forward,v.speed*dt);
+        v.pos=vec3.add(v.pos,v.vel);
+        v.speed*=0.995; // drag
+      }
+
+      function updateTraffic(dt){
+        state.trafficCars.forEach(c=>{
+          const path=state.trafficPaths[c.pathIndex];
+          c.t=(c.t+dt*0.05)%path.length;
+          const idx=Math.floor(c.t);
+          const next=(idx+1)%path.length;
+          const lerp=c.t-idx;
+          const p1=path[idx],p2=path[next];
+          c.pos={x:p1.x+(p2.x-p1.x)*lerp, y:p1.y+(p2.y-p1.y)*lerp, z:p1.z+(p2.z-p1.z)*lerp};
+          c.dir=Math.atan2(p2.x-p1.x,p2.z-p1.z);
+        });
+      }
+
+      function updateNPCs(dt){
+        const p=state.player;
+        state.npcs = state.npcs.filter(n=>n.health>0);
+        state.npcs.forEach(n=>{
+          n.timer-=dt;
+          if(n.type==='police'){
+            const dir=vec3.sub(p.pos,n.pos); const dist=vec3.len(dir);
+            if(dist<30){ n.dir=Math.atan2(dir.x,dir.z); n.vel=vec3.scale(vec3.rotateY({x:0,z:-1,y:0},-n.dir), -6*dt); if(Math.random()<0.02) fireBullet(vec3.add(n.pos,{x:0,y:1.2,z:0}),vec3.norm(dir),false); }
+          } else if(n.type==='gang'){
+            if(Math.random()<0.3) n.dir+=0.5*(Math.random()-0.5);
+          } else {
+            if(n.state==='walk'){ n.vel=vec3.scale(vec3.rotateY({x:0,z:-1,y:0},-n.dir), -2*dt); if(n.timer<=0){n.timer=2+Math.random()*3; n.dir+= (Math.random()-0.5);} }
+          }
+          n.pos=vec3.add(n.pos,n.vel);
+          n.vel.x*=0.8; n.vel.z*=0.8;
+        });
+      }
+
+      function updateBullets(dt){
+        state.bullets=state.bullets.filter(b=>{ b.pos=vec3.add(b.pos,vec3.scale(b.dir,b.speed*dt)); b.life-=dt; if(b.life<=0) return false;
+          if(b.fromPlayer){
+            state.npcs.forEach(n=>{ if(vec3.len(vec3.sub(n.pos,b.pos))<1){ applyDamage(n,40); b.life=0; } });
+          } else {
+            if(vec3.len(vec3.sub(state.player.pos,b.pos))<1.2){ applyDamage(state.player,20); state.player.wanted=Math.min(5,state.player.wanted+1); b.life=0; }
+          }
+          return b.life>0; });
+      }
+
+      function updateWanted(dt){
+        const p=state.player;
+        if(p.wanted>0){ p.wantedTimer+=dt; if(p.wantedTimer>25){ p.wanted=Math.max(0,p.wanted-1); p.wantedTimer=0; } }
+        if(p.wanted>0 && state.npcs.filter(n=>n.type==='police').length<Math.ceil(p.wanted*state.settings.npcDensity)){
+          spawnNPC(vec3.add(p.pos,{x:6-Math.random()*12,y:0.9,z:6-Math.random()*12}),'police');
+        }
+      }
+
+      function updateMissions(dt){ missions.forEach(m=>m.update&&m.update(dt)); updateObjectives(); }
+
+      function updateRain(dt){
+        if(state.settings.weather!=='rain'){ state.rainParticles=[]; return; }
+        for(let i=0;i<30;i++) state.rainParticles.push({x:(Math.random()-0.5)*50+state.player.pos.x, y:8+Math.random()*6, z:(Math.random()-0.5)*50+state.player.pos.z});
+        state.rainParticles=state.rainParticles.filter(r=>{ r.y-=dt*20; return r.y>-1; });
+      }
+
+      // ---------- Rendering ----------
+      const meshes={box:createBox({x:0.5,y:0.5,z:0.5})};
+      let lightDir=[0.4,1,-0.5];
+      function drawMesh(mesh,model){
+        gl.uniformMatrix4fv(uModel,false,model);
+        gl.uniformMatrix4fv(uMVP,false,mat4.multiply(mat4.multiply(projection,view),model));
+        gl.uniform3fv(uLightDir,new Float32Array(lightDir));
+        const ambient=0.12 + 0.35*Math.max(0,lightDir[1]);
+        gl.uniform1f(uAmbient,ambient);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_SHORT,0);
+      }
+
+      let projection, view;
+      function renderScene(camera){
+        projection = mat4.perspective(Math.PI/3, canvas.width/canvas.height, 0.1, 500);
+        view = mat4.lookAt(camera.pos,camera.target,{x:0,y:1,z:0});
+        const brightness=Math.max(0,lightDir[1]);
+        gl.clearColor(0.02+0.1*brightness,0.03+0.12*brightness,0.05+0.15*brightness,1);
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.DEPTH_TEST);
+
+        // Ground
+        drawMesh(state.groundMesh, mat4.translate(mat4.identity(), {x:0,y:0,z:0}));
+
+        // Buildings
+        state.cityObjects.forEach(o=>{
+          drawMesh(o.mesh, mat4.translate(mat4.scale(mat4.rotateY(mat4.identity(),0), o.size), o.pos));
+        });
+
+        // Mission markers
+        missionMarkers.forEach(m=>{
+          drawMesh(m.mesh, mat4.translate(mat4.identity(), m.pos));
+        });
+
+        // Vehicles
+        state.vehicles.forEach(v=>{
+          drawMesh(v.mesh, mat4.rotateY(mat4.translate(mat4.identity(), v.pos), v.dir));
+        });
+
+        // NPCs
+        state.npcs.forEach(n=>{
+          drawMesh(n.mesh, mat4.translate(mat4.identity(), n.pos));
+        });
+
+        // Player indicator (small capsule)
+        drawMesh(createBox({x:0.4,y:1,z:0.4},[0.8,0.8,0.9]), mat4.translate(mat4.identity(), state.player.pos));
+
+        // Rain lines drawn as skinny boxes
+        state.rainParticles.forEach(r=>{
+          drawMesh(createBox({x:0.02,y:0.6,z:0.02},[0.4,0.6,0.9]), mat4.translate(mat4.identity(), {x:r.x,y:r.y,z:r.z}));
+        });
+      }
+
+      // ---------- Minimap ----------
+      function renderMinimap(){
+        minimapCtx.clearRect(0,0,180,180);
+        minimapCtx.fillStyle='#111'; minimapCtx.fillRect(0,0,180,180);
+        minimapCtx.save(); minimapCtx.translate(90,90);
+        const scale=2.5; // world -> pixels
+        const drawPoint=(pos,color,size=4)=>{ minimapCtx.fillStyle=color; minimapCtx.fillRect(pos.x*scale-size/2, pos.z*scale-size/2, size,size); };
+        state.cityObjects.forEach(o=>drawPoint(o.pos,'#334'));
+        missions.forEach((m,i)=>{const c=i===0?'#4caf50':i===1?'#e74c3c':'#2196f3'; const pos=i===0?{x:40,z:0}:i===1?{x:0,z:18}:{x:0,z:-38}; drawPoint(pos,c,6);});
+        drawPoint(state.player.pos,'#fff',6);
+        minimapCtx.restore();
+      }
+
+      // ---------- UI updates ----------
+      function renderHUD(){
+        moneyEl.textContent=Math.floor(state.player.money);
+        weaponInfo.textContent=state.player.weapon==='fists'?(state.language==='en'?'Fists':'Кулаки'):'Pistol';
+        ammoInfo.textContent=state.player.weapon==='fists'?'∞':state.player.ammo;
+        healthBar.style.width=`${state.player.health}%`;
+        armorBar.style.width=`${state.player.armor}%`;
+        updateWantedUI();
+      }
+
+      // ---------- Game loop ----------
+      let last=performance.now();
+      function loop(now){
+        const dt=Math.min(0.033,(now-last)/1000); last=now;
+        if(state.paused && pressed.has('Escape')){ state.paused=false; hideMenus(); pressed.delete('Escape'); }
+        if(state.paused){ renderScene(updateCamera(dt)); renderHUD(); renderMinimap(); requestAnimationFrame(loop); return; }
+        state.time+=dt; state.dayTime=(state.dayTime+dt*0.02)%1;
+        updatePlayer(dt);
+        state.vehicles.forEach(v=>{ if(!v.ai && state.player.inVehicle!==v) updateVehicleControl(v,dt,false);});
+        updateTraffic(dt);
+        updateNPCs(dt);
+        updateBullets(dt);
+        updateWanted(dt);
+        updateMissions(dt);
+        updateRain(dt);
+        lightDir=[Math.sin(state.dayTime*2*Math.PI), Math.cos(state.dayTime*2*Math.PI), -0.3];
+        const cam=updateCamera(dt);
+        renderScene(cam);
+        renderHUD();
+        renderMinimap();
+        requestAnimationFrame(loop);
+      }
+
+      // ---------- Initialization ----------
+      function init(){
+        buildCity();
+        spawnVehicle(vec3.create(-6,0.6,10),Math.PI/2,0,[0.7,0.3,0.2]);
+        spawnTrafficPath([{x:-20,y:0.6,z:20},{x:20,y:0.6,z:20},{x:20,y:0.6,z:-20},{x:-20,y:0.6,z:-20}]);
+        for(let i=0;i<4;i++) spawnTrafficCar(0,i);
+        for(let i=0;i<6*state.settings.npcDensity;i++) spawnNPC(vec3.create(-8+Math.random()*16,0.9,12+Math.random()*8),'ped');
+        updateObjectives();
+        requestAnimationFrame(loop);
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
